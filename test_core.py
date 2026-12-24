@@ -105,3 +105,16 @@ def test_top_svd_matches_full_svd():
         u, s, vh = top_svd(w, 2)
         assert torch.allclose(s, S[:2], atol=1e-4)
         assert torch.allclose(u @ torch.diag(s) @ vh, U[:, :2] @ torch.diag(S[:2]) @ Vh[:2], atol=1e-4)
+
+
+def test_lora_counts_and_starts_as_identity():
+    from lora import add_lora, LoRALinear
+    torch.manual_seed(0)
+    m = Toy()
+    x = torch.randn(3, 16)
+    q_before = m.model.layers[0].self_attn.q_proj(x)
+    add_lora(m, r=2)
+    # per layer: 4 attention (16+16) + gate, up (16+32) + down (32+16), times r=2, times 2 layers
+    assert sum(p.numel() for p in m.parameters() if p.requires_grad) == 2 * 2 * (4 * 32 + 3 * 48)
+    assert isinstance(m.model.layers[0].self_attn.q_proj, LoRALinear)
+    assert torch.allclose(m.model.layers[0].self_attn.q_proj(x), q_before)

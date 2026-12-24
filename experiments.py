@@ -20,8 +20,8 @@ import time
 MODEL = "Qwen/Qwen2.5-3B-Instruct"
 ADAPTERS = ["tiny-u13-tied", "tiny-u13", "lora-r1", "lora-r64"]
 LRS = {  # tiny adapters move along the top singular directions and need much bigger steps
-    "tiny-u13-tied": [1e-4, 1e-3, 1e-2],
-    "tiny-u13": [1e-4, 1e-3, 1e-2],
+    "tiny-u13-tied": [1e-4, 1e-3, 1e-2, 3e-2, 1e-1],   # 3e-2, 1e-1 added: 1e-2 won at the edge
+    "tiny-u13": [1e-4, 1e-3, 1e-2, 3e-2, 1e-1],
     "lora-r1": [1e-6, 1e-5, 1e-4],
     "lora-r64": [1e-6, 1e-5, 1e-4],
 }
@@ -85,9 +85,14 @@ def main_jobs():
     return jobs
 
 
+def key(job):
+    # sweep and main runs can share a name (same lr, seed 0), so always key by folder too
+    return os.path.basename(job[0]) + "__" + job[1]
+
+
 def todo(running):
     jobs = sweep_jobs() + main_jobs()
-    return [j for j in jobs if not done(j[0], j[1]) and j[1] not in running]
+    return [j for j in jobs if not done(j[0], j[1]) and key(j) not in running]
 
 
 def main():
@@ -99,8 +104,8 @@ def main():
     args = p.parse_args()
 
     if args.dry:
-        for folder, name, _ in sweep_jobs() + main_jobs():
-            print("done " if done(folder, name) else "todo ", name)
+        for job in sweep_jobs() + main_jobs():
+            print("done " if done(job[0], job[1]) else "todo ", key(job))
         print("main runs appear once the sweep for that method/adapter is finished")
         return
 
@@ -114,7 +119,7 @@ def main():
     start = time.time()
     failed = []
     free = args.gpus.split(",")
-    running = {}  # name -> (process, gpu)
+    running = {}  # key -> (process, gpu)
     tried = set()  # a failed run is not retried in the same session
     while True:
         for name, (proc, gpu) in list(running.items()):
@@ -124,7 +129,7 @@ def main():
                     failed.append(name)
                 free.append(gpu)
                 del running[name]
-        left = [j for j in todo(running) if j[1] not in tried]
+        left = [j for j in todo(running) if key(j) not in tried]
         hours_left = args.hours - (time.time() - start) / 3600
         if hours_left <= 0:
             # runs save and exit after their current step, then resume next session
@@ -141,7 +146,8 @@ def main():
             break
         # no point loading a model for the last 15 minutes
         while free and left and hours_left > 0.25:
-            folder, name, job_args = left.pop(0)
+            job = left.pop(0)
+            name, job_args = key(job), job[2]
             tried.add(name)
             gpu = free.pop(0)
             log = open(os.path.join("results/logs", name + ".txt"), "a")

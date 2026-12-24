@@ -76,7 +76,7 @@ Trained weights are kept in fp32.
 |---|---|---|
 | `tiny-u13-tied` | TinyLoRA, u=13, r=2, one vector shared by all 252 projections | 13 |
 | `tiny-u13` | TinyLoRA, u=13, r=2, one vector per projection | 3,276 |
-| `lora-r1` | LoRA rank 1 on all attention and MLP projections | ~1.9M |
+| `lora-r1` | LoRA rank 1 on all attention and MLP projections, alpha 32 (`lora.py`) | ~1.9M |
 | `lora-r64` | LoRA rank 64 on the same | ~120M |
 
 TinyLoRA (`tinylora.py`) follows the paper: W' = W + U Σ (Σᵢ vᵢ Pᵢ) Vᵀ, with U, Σ, V the top-2 SVD of the
@@ -93,8 +93,9 @@ no KL penalty. As in the TinyLoRA GSM8K setup, each batch gets one gradient step
 **Divergence.** If a learning rate pushes the fp16 model to inf/nan during sampling, training stops there
 and the run is scored as it is, so a bad learning rate loses the sweep instead of crashing it.
 
-**Learning rate.** For each method and adapter, three learning rates are tried on 800 training documents
-and scored on val. The best one is then run with seeds 0, 1 and 2 on the full data. Test splits are
+**Learning rate.** For each method and adapter, learning rates are tried on 800 training documents
+and scored on val: three for LoRA, five for TinyLoRA (1e-4 to 1e-1; the first sweep used three and the best
+one sat at the top of the grid, so the grid was extended upward). The best one is then run with seeds 0, 1 and 2 on the full data. Test splits are
 never used for picking.
 
 **Evaluation.** Greedy decoding, 128 new tokens, all 3,500 val and test documents.
@@ -114,7 +115,17 @@ on 12 training documents, 8 samples each (96 replies, so a rough number):
 | Qwen2.5-1.5B-Instruct | 24% | 9 / 12 |
 
 Greedy replies from both models were wrapped in ```` ```json ```` fences with dates like `2026.01.03`,
-so their greedy format score is 0. The 3B model has not been measured yet.
+so their greedy format score is 0.
+
+The untrained 3B model (greedy, full splits) is already almost always clean:
+
+| split | format | skill |
+|---|---|---|
+| val (500) | 0.996 | 0.831 |
+| test_seen (1,500) | 0.991 | 0.832 |
+| test_unseen (1,500) | 0.981 | 0.735 |
+
+So at 3B, format leaves at most ~1-2 points to gain, and any larger improvement has to come from skill.
 
 ## 6. Results
 

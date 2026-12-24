@@ -18,7 +18,8 @@ from data import load_split
 from evaluate import evaluate
 from prompt import build_prompt, target_text
 from score import format_ok, reward
-from tinylora import add_tinylora, TARGETS
+from lora import add_lora
+from tinylora import add_tinylora
 
 ADAPTERS = {
     "tiny-u13-tied": dict(kind="tiny", u=13, tie=True),   # 13 params in total
@@ -71,9 +72,7 @@ def load_model(args):
         cache = os.path.join("cache", args.model.replace("/", "_") + "_svd_r2.pt")
         add_tinylora(model, u=cfg["u"], tie=cfg["tie"], cache=cache)
     else:
-        from peft import LoraConfig, get_peft_model
-        model = get_peft_model(model, LoraConfig(r=cfg["r"], lora_alpha=32, lora_dropout=0.0,
-                                                 target_modules=TARGETS))
+        add_lora(model, r=cfg["r"])
     # trainable weights stay in fp32 even when the frozen model is fp16
     for p in model.parameters():
         if p.requires_grad:

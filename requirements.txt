@@ -1,6 +1,5 @@
 torch>=2.3
 transformers>=4.51
-peft>=0.15
 accelerate
 matplotlib
 numpy
