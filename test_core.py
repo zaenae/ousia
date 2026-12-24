@@ -74,3 +74,23 @@ def test_tinylora_update_is_rank_limited():
     eye = torch.eye(16)
     delta = q(eye) - q.base(eye)
     assert torch.linalg.matrix_rank(delta) <= 2
+
+
+def test_svd_cache_gives_the_same_layers(tmp_path):
+    torch.manual_seed(0)
+    a, b = Toy(), Toy()
+    b.load_state_dict(a.state_dict())
+    cache = str(tmp_path / "svd.pt")
+    add_tinylora(a, u=4, cache=cache)   # computes and saves
+    add_tinylora(b, u=4, cache=cache)   # loads
+    for x, y in zip(a.buffers(), b.buffers()):
+        assert torch.allclose(x, y)
+
+
+def test_nan_logits_stop_sampling():
+    import pytest
+    from train import FailOnNan
+    ok = torch.zeros(2, 5)
+    assert FailOnNan()(None, ok) is ok
+    with pytest.raises(FloatingPointError):
+        FailOnNan()(None, torch.tensor([[0.0, float("nan")]]))

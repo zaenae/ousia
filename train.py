@@ -10,7 +10,7 @@ import time
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoModelForCausalLM, AutoTokenizer, LogitsProcessor
 
 from data import load_split
 from evaluate import evaluate
@@ -65,7 +65,9 @@ def load_model(args):
         for p in model.parameters():
             p.requires_grad_(False)
     elif cfg["kind"] == "tiny":
-        add_tinylora(model, u=cfg["u"], tie=cfg["tie"])
+        os.makedirs("cache", exist_ok=True)
+        cache = os.path.join("cache", args.model.replace("/", "_") + "_svd_r2.pt")
+        add_tinylora(model, u=cfg["u"], tie=cfg["tie"], cache=cache)
     else:
         from peft import LoraConfig, get_peft_model
         model = get_peft_model(model, LoraConfig(r=cfg["r"], lora_alpha=32, lora_dropout=0.0,
@@ -97,6 +99,14 @@ def cut(ids, stops):
     return out
 
 
+class FailOnNan(LogitsProcessor):
+    # raise before sampling, a nan reaching torch.multinomial on cuda kills the whole process
+    def __call__(self, input_ids, scores):
+        if torch.isnan(scores).any() or torch.isposinf(scores).any():
+            raise FloatingPointError("logits went to inf/nan")
+        return scores
+
+
 @torch.no_grad()
 def sample(model, tok, prompts, group, max_new, chunk):
     # a few prompts at a time, all 128 samples at once do not fit on a 16gb card
@@ -106,7 +116,8 @@ def sample(model, tok, prompts, group, max_new, chunk):
         enc = tok(prompts[i:i + chunk], return_tensors="pt", padding=True).to(model.device)
         gen = model.generate(**enc, do_sample=True, temperature=1.0, top_p=1.0, top_k=0,
                              repetition_penalty=1.0, max_new_tokens=max_new, use_cache=True,
-                             num_return_sequences=group, pad_token_id=tok.pad_token_id)
+                             num_return_sequences=group, pad_token_id=tok.pad_token_id,
+                             logits_processor=[FailOnNan()])
         out += gen[:, enc.input_ids.shape[1]:].tolist()
     return out
 
@@ -168,6 +179,7 @@ def main():
 
     log = open(os.path.join(folder, "log.jsonl"), "w")
     start = time.time()
+    diverged = None
     if args.method != "none":
         params = [p for p in model.parameters() if p.requires_grad]
         opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0)
@@ -178,8 +190,14 @@ def main():
             info = {"step": step}
 
             if args.method == "grpo":
-                with autocast:
-                    raw = sample(model, tok, prompts, args.group, args.max_new, args.gen_chunk)
+                try:
+                    with autocast:
+                        raw = sample(model, tok, prompts, args.group, args.max_new, args.gen_chunk)
+                except FloatingPointError as e:
+                    # this lr broke the model, score it as it is
+                    print(f"step {step}: diverged ({e})", flush=True)
+                    diverged = step
+                    break
                 comps = [cut(c, stops) for c in raw]
                 texts = tok.batch_decode(comps, skip_special_tokens=True)
                 if args.reward == "format":
@@ -210,7 +228,7 @@ def main():
                 print(json.dumps(info), flush=True)
     train_seconds = time.time() - start
 
-    result = {"name": name, "args": vars(args), "trainable_params": n_params, "steps": steps,
+    result = {"name": name, "args": vars(args), "trainable_params": n_params, "steps": steps, "diverged_at": diverged,
               "train_seconds": round(train_seconds), "eval": {}}
     for split in args.eval_splits.split(","):
         eval_docs = load_split(split)
@@ -223,7 +241,8 @@ def main():
         print(split, json.dumps(summary), flush=True)
 
     trained = {k: v.detach().cpu() for k, v in model.named_parameters() if v.requires_grad}
-    if trained:
+    trained = {k: v.half() if v.numel() > 1000 else v for k, v in trained.items()}
+    if trained and not args.train_docs:
         torch.save(trained, os.path.join(folder, "adapter.pt"))
     result["total_seconds"] = round(time.time() - start)
     with open(os.path.join(folder, "result.json"), "w") as f:

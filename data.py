@@ -232,8 +232,10 @@ def load_split(name, folder="data"):
     if not os.path.exists(path):
         os.makedirs(folder, exist_ok=True)
         rows = make_split(*SPLITS[name])
-        with open(path, "w") as f:
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
             f.writelines(json.dumps(r) + "\n" for r in rows)
+        os.replace(tmp, path)
     with open(path) as f:
         return [json.loads(line) for line in f]
 

@@ -10,12 +10,14 @@ python experiments.py --dry          # print the plan
 python experiments.py --hours 10     # run, everything stops at 10h
 """
 import argparse
+import glob
 import json
 import os
 import subprocess
 import sys
 import time
 
+MODEL = "Qwen/Qwen2.5-3B-Instruct"
 ADAPTERS = ["tiny-u13-tied", "tiny-u13", "lora-r1", "lora-r64"]
 LRS = {  # tiny adapters move along the top singular directions and need much bigger steps
     "tiny-u13-tied": [1e-4, 1e-3, 1e-2],
@@ -83,13 +85,20 @@ def main_jobs():
     return jobs
 
 
-def guess_hours(name):
-    # rough t4 times, only used to avoid starting a run that cannot finish in time
+def guess_hours(folder, name):
+    """How long a run will take: the slowest finished run of the same kind, else a rough t4 guess."""
+    kind = name.split("_")[0]
+    times = []
+    for path in glob.glob(os.path.join(folder, kind + "_*", "result.json")):
+        with open(path) as f:
+            times.append(json.load(f)["total_seconds"] / 3600)
+    if times:
+        return max(times) * 1.15
     if "baseline" in name:
         return 0.5
-    if name in {j[1] for j in sweep_jobs()}:
+    if folder.endswith("sweep"):
         return 1.0
-    return 2.0 if name.startswith("sft") else 5.0
+    return 2.0 if kind == "sft" else 5.0
 
 
 def todo(running):
@@ -112,7 +121,14 @@ def main():
         return
 
     os.makedirs("results/logs", exist_ok=True)
+    # get the data and the model weights once, before two runs race to make them
+    from data import SPLITS, load_split
+    from huggingface_hub import snapshot_download
+    for split in SPLITS:
+        load_split(split)
+    snapshot_download(MODEL)
     start = time.time()
+    failed = []
     free = args.gpus.split(",")
     running = {}  # name -> (process, gpu)
     tried = set()  # a failed run is not retried in the same session
@@ -120,6 +136,8 @@ def main():
         for name, (proc, gpu) in list(running.items()):
             if proc.poll() is not None:
                 print(f"[{(time.time() - start) / 3600:.2f}h] finished {name} (exit {proc.returncode})", flush=True)
+                if proc.returncode != 0:
+                    failed.append(name)
                 free.append(gpu)
                 del running[name]
         left = todo(running)
@@ -132,7 +150,7 @@ def main():
             for proc, _ in running.values():
                 proc.wait()
             break
-        fits = [j for j in left if guess_hours(j[1]) < hours_left]
+        fits = [j for j in left if guess_hours(j[0], j[1]) < hours_left]
         if not running and not fits:
             break
         while free and fits:
@@ -146,6 +164,10 @@ def main():
             print(f"[{(time.time() - start) / 3600:.2f}h] gpu {gpu}: {name}", flush=True)
         time.sleep(20)
     print("left for the next session:", len(todo({})))
+    for name in failed:
+        # show the end of each crash so it can be fixed before the next session
+        with open(os.path.join("results/logs", name + ".txt")) as f:
+            print(f"\n--- {name} failed ---\n" + "".join(f.readlines()[-15:]))
 
 
 if __name__ == "__main__":

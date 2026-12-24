@@ -4,25 +4,32 @@ U, S, V come from a rank-r SVD of the frozen weight, P is a fixed random tensor,
 and v (u numbers) is the only thing that trains. With tie=True every adapted
 layer shares one v, so the whole model trains exactly u parameters.
 """
+import os
+
 import torch
 from torch import nn
 
 TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 
 
+def top_svd(weight, rank):
+    U, S, Vh = torch.linalg.svd(weight.detach().float(), full_matrices=False)
+    return U[:, :rank].contiguous(), S[:rank].contiguous(), Vh[:rank].contiguous()
+
+
 class TinyLoRALinear(nn.Module):
-    def __init__(self, base, v, rank, gen):
+    def __init__(self, base, v, rank, gen, svd=None):
         super().__init__()
         self.base = base
         self.v = v
-        w = base.weight.detach().float()
-        U, S, Vh = torch.linalg.svd(w, full_matrices=False)
-        self.register_buffer("U", U[:, :rank].contiguous())
-        self.register_buffer("S", S[:rank].contiguous())
-        self.register_buffer("Vh", Vh[:rank].contiguous())
+        device = base.weight.device
+        U, S, Vh = svd if svd is not None else top_svd(base.weight, rank)
+        self.register_buffer("U", U.to(device))
+        self.register_buffer("S", S.to(device))
+        self.register_buffer("Vh", Vh.to(device))
         u = v.numel()
         P = torch.randn(u, rank, rank, generator=gen) / u ** 0.5
-        self.register_buffer("P", P.to(w.device))
+        self.register_buffer("P", P.to(device))
 
     def forward(self, x):
         R = torch.einsum("u,urs->rs", self.v, self.P)
@@ -31,22 +38,33 @@ class TinyLoRALinear(nn.Module):
         return self.base(x) + h @ self.U.T.to(x.dtype)
 
 
-def add_tinylora(model, u=13, rank=2, tie=True, seed=1234):
-    """Freeze the model, wrap every attention and mlp projection, return the trainable vectors."""
+def add_tinylora(model, u=13, rank=2, tie=True, seed=1234, cache=None):
+    """Freeze the model, wrap every attention and mlp projection, return the trainable vectors.
+
+    cache: optional file to keep the svds in, they only depend on the model and the rank
+    """
     for p in model.parameters():
         p.requires_grad_(False)
+    svds = torch.load(cache) if cache and os.path.exists(cache) else {}
     gen = torch.Generator().manual_seed(seed)  # same P for every run, only v is learned
     device = next(model.parameters()).device
     shared = nn.Parameter(torch.zeros(u, device=device))
     vectors = [shared] if tie else []
-    for layer in model.model.layers:
+    for i, layer in enumerate(model.model.layers):
         for block in (layer.self_attn, layer.mlp):
             for name in TARGETS:
                 if hasattr(block, name):
+                    key = f"{i}.{name}"
+                    if key not in svds:
+                        svds[key] = tuple(t.cpu() for t in top_svd(getattr(block, name).weight, rank))
                     v = shared if tie else nn.Parameter(torch.zeros(u, device=device))
                     if not tie:
                         vectors.append(v)
-                    setattr(block, name, TinyLoRALinear(getattr(block, name), v, rank, gen))
+                    setattr(block, name, TinyLoRALinear(getattr(block, name), v, rank, gen, svds[key]))
+    if cache and not os.path.exists(cache):
+        tmp = f"{cache}.{os.getpid()}.tmp"
+        torch.save(svds, tmp)
+        os.replace(tmp, cache)
     for i, v in enumerate(vectors):
         model.register_parameter(f"tinylora_v{i}", v)
     return vectors

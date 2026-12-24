@@ -90,6 +90,9 @@ no KL penalty. As in the TinyLoRA GSM8K setup, each batch gets one gradient step
 
 **SFT.** Same documents, same adapters, same steps, trained on the correct JSON answer.
 
+**Divergence.** If a learning rate pushes the fp16 model to inf/nan during sampling, training stops there
+and the run is scored as it is, so a bad learning rate loses the sweep instead of crashing it.
+
 **Learning rate.** For each method and adapter, three learning rates are tried on 800 training documents
 and scored on val. The best one is then run with seeds 0, 1 and 2 on the full data. Test splits are
 never used for picking.
