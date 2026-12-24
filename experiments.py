@@ -94,11 +94,12 @@ def guess_hours(folder, name):
             times.append(json.load(f)["total_seconds"] / 3600)
     if times:
         return max(times) * 1.15
+    # first guesses from the timing check on a t4: ~127s per grpo step, 234 steps in a full run
     if "baseline" in name:
-        return 0.5
+        return 0.6
     if folder.endswith("sweep"):
-        return 1.0
-    return 2.0 if kind == "sft" else 5.0
+        return 0.4 if kind == "sft" else 1.2
+    return 2.5 if kind == "sft" else 9.5
 
 
 def todo(running):
