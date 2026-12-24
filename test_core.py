@@ -1,0 +1,76 @@
+import json
+
+import torch
+from torch import nn
+
+from data import load_split, make_split, TRAIN_LAYOUTS
+from score import reward, score
+from tinylora import add_tinylora, TinyLoRALinear
+
+
+def test_splits_are_fixed_and_distinct():
+    a = make_split(20, TRAIN_LAYOUTS, 7)
+    b = make_split(20, TRAIN_LAYOUTS, 7)
+    assert a == b
+    seen = set()
+    for name in ["train", "val", "test_seen", "test_unseen"]:
+        texts = {d["text"] for d in load_split(name)}
+        assert not texts & seen
+        seen |= texts
+
+
+def test_scores_split_format_from_skill():
+    truth = {"seller": "Acme Tools Ltd", "buyer": "Kestrel Foods GmbH", "invoice_date": "2026-03-04",
+             "due_date": "2026-04-03", "total_due": 1176.0, "currency": "GBP"}
+    sloppy = 'Sure! {"seller": "acme tools", "buyer": "Kestrel Foods", "invoice_date": "4 March 2026", ' \
+             '"due_date": "2026-04-03", "total_due": "1,176.00", "currency": "£"}'
+    assert score(sloppy, truth)["format"] == 0 and score(sloppy, truth)["skill"] == 1
+    assert reward(sloppy, truth) == 0
+    assert reward(json.dumps(truth), truth) == 1
+
+
+def toy_layer():
+    layer = nn.Module()
+    layer.self_attn, layer.mlp = nn.Module(), nn.Module()
+    for n in ["q_proj", "k_proj", "v_proj", "o_proj"]:
+        setattr(layer.self_attn, n, nn.Linear(16, 16, bias=False))
+    layer.mlp.gate_proj = nn.Linear(16, 32, bias=False)
+    layer.mlp.up_proj = nn.Linear(16, 32, bias=False)
+    layer.mlp.down_proj = nn.Linear(32, 16, bias=False)
+    return layer
+
+
+class Toy(nn.Module):
+    # just enough of a transformer for add_tinylora to walk: 2 layers, 7 projections each
+    def __init__(self):
+        super().__init__()
+        self.model = nn.Module()
+        self.model.layers = nn.ModuleList([toy_layer(), toy_layer()])
+
+
+def test_tinylora_counts_and_starts_as_identity():
+    torch.manual_seed(0)
+    m = Toy()
+    q = m.model.layers[0].self_attn.q_proj
+    x = torch.randn(3, 16)
+    before = q(x)
+    add_tinylora(m, u=13, tie=True)
+    assert sum(p.numel() for p in m.parameters() if p.requires_grad) == 13
+    wrapped = m.model.layers[0].self_attn.q_proj
+    assert isinstance(wrapped, TinyLoRALinear)
+    assert torch.allclose(wrapped(x), before)  # v starts at zero
+    m2 = Toy()
+    add_tinylora(m2, u=13, tie=False)
+    assert sum(p.numel() for p in m2.parameters() if p.requires_grad) == 13 * 14
+
+
+def test_tinylora_update_is_rank_limited():
+    torch.manual_seed(0)
+    m = Toy()
+    add_tinylora(m, u=4, rank=2, tie=True)
+    with torch.no_grad():
+        m.tinylora_v0.normal_()
+    q = m.model.layers[0].self_attn.q_proj
+    eye = torch.eye(16)
+    delta = q(eye) - q.base(eye)
+    assert torch.linalg.matrix_rank(delta) <= 2
