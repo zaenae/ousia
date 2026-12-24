@@ -8,6 +8,7 @@ import os
 import random
 import time
 
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -39,11 +40,12 @@ def get_args():
     p.add_argument("--batch", type=int, default=32, help="prompts per step")
     p.add_argument("--group", type=int, default=4, help="samples per prompt for grpo")
     p.add_argument("--micro", type=int, default=8, help="sequences per forward pass")
+    p.add_argument("--gen-chunk", type=int, default=8, help="prompts per generate call")
     p.add_argument("--max-new", type=int, default=128)
     p.add_argument("--max-steps", type=int, default=0, help="stop early, for benchmarks and tests")
     p.add_argument("--train-docs", type=int, default=0, help="use only the first n training docs")
     p.add_argument("--eval-docs", type=int, default=0, help="use only the first n docs of each eval split")
-    p.add_argument("--eval-batch", type=int, default=32)
+    p.add_argument("--eval-batch", type=int, default=16)
     p.add_argument("--dtype", choices=list(DTYPES), default="fp16")
     p.add_argument("--no-ckpt", action="store_true", help="turn off gradient checkpointing")
     p.add_argument("--eval-splits", default="val,test_seen,test_unseen")
@@ -96,13 +98,17 @@ def cut(ids, stops):
 
 
 @torch.no_grad()
-def sample(model, tok, prompts, group, max_new):
-    enc = tok(prompts, return_tensors="pt", padding=True).to(model.device)
+def sample(model, tok, prompts, group, max_new, chunk):
+    # a few prompts at a time, all 128 samples at once do not fit on a 16gb card
     model.eval()
-    out = model.generate(**enc, do_sample=True, temperature=1.0, top_p=1.0, top_k=0,
-                         repetition_penalty=1.0, max_new_tokens=max_new, use_cache=True,
-                         num_return_sequences=group, pad_token_id=tok.pad_token_id)
-    return out[:, enc.input_ids.shape[1]:].tolist()
+    out = []
+    for i in range(0, len(prompts), chunk):
+        enc = tok(prompts[i:i + chunk], return_tensors="pt", padding=True).to(model.device)
+        gen = model.generate(**enc, do_sample=True, temperature=1.0, top_p=1.0, top_k=0,
+                             repetition_penalty=1.0, max_new_tokens=max_new, use_cache=True,
+                             num_return_sequences=group, pad_token_id=tok.pad_token_id)
+        out += gen[:, enc.input_ids.shape[1]:].tolist()
+    return out
 
 
 def logprob_loss(model, prompt_ids, completions, weights, n_tokens, autocast, scaler, micro):
@@ -173,7 +179,7 @@ def main():
 
             if args.method == "grpo":
                 with autocast:
-                    raw = sample(model, tok, prompts, args.group, args.max_new)
+                    raw = sample(model, tok, prompts, args.group, args.max_new, args.gen_chunk)
                 comps = [cut(c, stops) for c in raw]
                 texts = tok.batch_decode(comps, skip_special_tokens=True)
                 if args.reward == "format":
