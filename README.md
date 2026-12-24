@@ -131,7 +131,7 @@ Not run yet. `python analyze.py` writes `results/results.md` and the figures in 
 pip install -r requirements.txt
 python -m pytest -q test_core.py
 python experiments.py --dry      # list every run
-python experiments.py --hours 11 # run on two gpus, resumable
+python experiments.py --hours 10 # run on two gpus, resumable
 python analyze.py
 ```
 

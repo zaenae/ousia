@@ -7,7 +7,7 @@ phase 3  format-reward control at the best grpo lr, 3 seeds
 finished runs (folders with result.json) are skipped, so a new session picks up where the last one stopped.
 
 python experiments.py --dry          # print the plan
-python experiments.py --hours 11     # run, stop launching new jobs after 11h
+python experiments.py --hours 10     # run, everything stops at 10h
 """
 import argparse
 import json
@@ -83,6 +83,15 @@ def main_jobs():
     return jobs
 
 
+def guess_hours(name):
+    # rough t4 times, only used to avoid starting a run that cannot finish in time
+    if "baseline" in name:
+        return 0.5
+    if name in {j[1] for j in sweep_jobs()}:
+        return 1.0
+    return 2.0 if name.startswith("sft") else 5.0
+
+
 def todo(running):
     jobs = sweep_jobs() + main_jobs()
     return [j for j in jobs if not done(j[0], j[1]) and j[1] not in running]
@@ -91,7 +100,7 @@ def todo(running):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--gpus", default="0,1")
-    p.add_argument("--hours", type=float, default=11.0)
+    p.add_argument("--hours", type=float, default=10.0, help="hard limit, unfinished runs are stopped and redone next session")
     p.add_argument("--dry", action="store_true")
     p.add_argument("--extra", default="", help="extra flags for every train.py call")
     args = p.parse_args()
@@ -114,12 +123,20 @@ def main():
                 free.append(gpu)
                 del running[name]
         left = todo(running)
-        out_of_time = time.time() - start > args.hours * 3600
         left = [j for j in left if j[1] not in tried]
-        if not running and (not left or out_of_time):
+        hours_left = args.hours - (time.time() - start) / 3600
+        if hours_left <= 0:
+            for name, (proc, gpu) in running.items():
+                proc.terminate()
+                print(f"time is up, stopped {name}, it will run again next session", flush=True)
+            for proc, _ in running.values():
+                proc.wait()
             break
-        while free and left and not out_of_time:
-            folder, name, job_args = left.pop(0)
+        fits = [j for j in left if guess_hours(j[1]) < hours_left]
+        if not running and not fits:
+            break
+        while free and fits:
+            folder, name, job_args = fits.pop(0)
             tried.add(name)
             gpu = free.pop(0)
             log = open(os.path.join("results/logs", name + ".txt"), "w")
