@@ -4,13 +4,13 @@ phase 1  baseline + short learning-rate sweep (800 docs, scored on val)
 phase 2  best lr per (method, adapter), 3 seeds, full epoch, scored on all splits
 phase 3  format-reward control at the best grpo lr, 3 seeds
 
-finished runs (folders with result.json) are skipped, so a new session picks up where the last one stopped.
+finished runs (folders with result.json) are skipped and stopped runs resume from their last save,
+so a new session picks up where the last one stopped.
 
 python experiments.py --dry          # print the plan
-python experiments.py --hours 10     # run, everything stops at 10h
+python experiments.py --hours 10     # run for 10h, unfinished runs resume next session
 """
 import argparse
-import glob
 import json
 import os
 import subprocess
@@ -85,23 +85,6 @@ def main_jobs():
     return jobs
 
 
-def guess_hours(folder, name):
-    """How long a run will take: the slowest finished run of the same kind, else a rough t4 guess."""
-    kind = name.split("_")[0]
-    times = []
-    for path in glob.glob(os.path.join(folder, kind + "_*", "result.json")):
-        with open(path) as f:
-            times.append(json.load(f)["total_seconds"] / 3600)
-    if times:
-        return max(times) * 1.15
-    # first guesses from the timing check on a t4: ~127s per grpo step, 234 steps in a full run
-    if "baseline" in name:
-        return 0.6
-    if folder.endswith("sweep"):
-        return 0.4 if kind == "sft" else 1.2
-    return 2.5 if kind == "sft" else 9.5
-
-
 def todo(running):
     jobs = sweep_jobs() + main_jobs()
     return [j for j in jobs if not done(j[0], j[1]) and j[1] not in running]
@@ -110,7 +93,7 @@ def todo(running):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--gpus", default="0,1")
-    p.add_argument("--hours", type=float, default=10.0, help="hard limit, unfinished runs are stopped and redone next session")
+    p.add_argument("--hours", type=float, default=10.0, help="stop after this long, unfinished runs save and resume next session")
     p.add_argument("--dry", action="store_true")
     p.add_argument("--extra", default="", help="extra flags for every train.py call")
     args = p.parse_args()
@@ -141,24 +124,27 @@ def main():
                     failed.append(name)
                 free.append(gpu)
                 del running[name]
-        left = todo(running)
-        left = [j for j in left if j[1] not in tried]
+        left = [j for j in todo(running) if j[1] not in tried]
         hours_left = args.hours - (time.time() - start) / 3600
         if hours_left <= 0:
+            # runs save and exit after their current step, then resume next session
             for name, (proc, gpu) in running.items():
                 proc.terminate()
-                print(f"time is up, stopped {name}, it will run again next session", flush=True)
+                print(f"time is up, stopping {name}", flush=True)
             for proc, _ in running.values():
-                proc.wait()
+                try:
+                    proc.wait(timeout=900)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
             break
-        fits = [j for j in left if guess_hours(j[0], j[1]) < hours_left]
-        if not running and not fits:
+        if not running and not left:
             break
-        while free and fits:
-            folder, name, job_args = fits.pop(0)
+        # no point loading a model for the last 15 minutes
+        while free and left and hours_left > 0.25:
+            folder, name, job_args = left.pop(0)
             tried.add(name)
             gpu = free.pop(0)
-            log = open(os.path.join("results/logs", name + ".txt"), "w")
+            log = open(os.path.join("results/logs", name + ".txt"), "a")
             cmd = [sys.executable, "train.py"] + job_args + args.extra.split()
             env = dict(os.environ, CUDA_VISIBLE_DEVICES=gpu)
             running[name] = (subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env), gpu)

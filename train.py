@@ -6,6 +6,8 @@ import argparse
 import json
 import os
 import random
+import signal
+import sys
 import time
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -177,13 +179,40 @@ def main():
     if args.max_steps:
         steps = min(steps, args.max_steps)
 
-    log = open(os.path.join(folder, "log.jsonl"), "w")
     start = time.time()
     diverged = None
+    done_before = 0.0  # training seconds from earlier sessions
     if args.method != "none":
         params = [p for p in model.parameters() if p.requires_grad]
         opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0)
-        for step in range(steps):
+        ckpt = os.path.join(folder, "ckpt.pt")
+        first = 0
+        if os.path.exists(ckpt):
+            # pick up a run that an earlier kaggle session had to stop
+            state = torch.load(ckpt, weights_only=False)
+            for p, saved in zip(params, state["params"]):
+                p.data.copy_(saved)
+            opt.load_state_dict(state["opt"])
+            scaler.load_state_dict(state["scaler"])
+            torch.set_rng_state(state["rng"])
+            if state["cuda_rng"] is not None:
+                torch.cuda.set_rng_state(state["cuda_rng"])
+            first, done_before = state["step"] + 1, state["seconds"]
+            print(f"resuming at step {first}", flush=True)
+
+        def save(step):
+            state = {"params": [p.detach().cpu() for p in params], "opt": opt.state_dict(),
+                     "scaler": scaler.state_dict(), "rng": torch.get_rng_state(),
+                     "cuda_rng": torch.cuda.get_rng_state() if device == "cuda" else None,
+                     "step": step, "seconds": done_before + time.time() - start}
+            torch.save(state, ckpt + ".tmp")
+            os.replace(ckpt + ".tmp", ckpt)
+
+        # the scheduler sends SIGTERM when the session is out of time: finish the step, save, exit
+        stop = []
+        signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+        log = open(os.path.join(folder, "log.jsonl"), "a" if first else "w")
+        for step in range(first, steps):
             batch = order[step * args.batch:(step + 1) * args.batch]
             prompts = [build_prompt(tok, d) for d in batch]
             prompt_ids = [tok(p).input_ids for p in prompts]
@@ -226,7 +255,12 @@ def main():
             log.flush()
             if step % 10 == 0 or step == steps - 1:
                 print(json.dumps(info), flush=True)
-    train_seconds = time.time() - start
+            if step % 10 == 9 or step == steps - 1 or stop:
+                save(step)
+            if stop:
+                print(f"stopped at step {step}, saved, will resume next session", flush=True)
+                sys.exit(0)
+    train_seconds = done_before + time.time() - start
 
     result = {"name": name, "args": vars(args), "trainable_params": n_params, "steps": steps, "diverged_at": diverged,
               "train_seconds": round(train_seconds), "eval": {}}
@@ -244,9 +278,11 @@ def main():
     trained = {k: v.half() if v.numel() > 1000 else v for k, v in trained.items()}
     if trained and not args.train_docs:
         torch.save(trained, os.path.join(folder, "adapter.pt"))
-    result["total_seconds"] = round(time.time() - start)
+    result["total_seconds"] = round(done_before + time.time() - start)
     with open(os.path.join(folder, "result.json"), "w") as f:
         json.dump(result, f, indent=1)
+    if os.path.exists(os.path.join(folder, "ckpt.pt")):
+        os.remove(os.path.join(folder, "ckpt.pt"))
 
 
 if __name__ == "__main__":
