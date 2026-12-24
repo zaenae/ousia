@@ -94,3 +94,14 @@ def test_nan_logits_stop_sampling():
     assert FailOnNan()(None, ok) is ok
     with pytest.raises(FloatingPointError):
         FailOnNan()(None, torch.tensor([[0.0, float("nan")]]))
+
+
+def test_top_svd_matches_full_svd():
+    from tinylora import top_svd
+    torch.manual_seed(0)
+    for shape in [(64, 64), (32, 96), (96, 32)]:
+        w = torch.randn(shape)
+        U, S, Vh = torch.linalg.svd(w, full_matrices=False)
+        u, s, vh = top_svd(w, 2)
+        assert torch.allclose(s, S[:2], atol=1e-4)
+        assert torch.allclose(u @ torch.diag(s) @ vh, U[:, :2] @ torch.diag(S[:2]) @ Vh[:2], atol=1e-4)

@@ -13,8 +13,19 @@ TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down
 
 
 def top_svd(weight, rank):
-    U, S, Vh = torch.linalg.svd(weight.detach().float(), full_matrices=False)
-    return U[:, :rank].contiguous(), S[:rank].contiguous(), Vh[:rank].contiguous()
+    """Exact top-r singular vectors. A full svd is very slow on gpu, so take the
+    eigenvectors of the smaller gram matrix (W W^T or W^T W) instead."""
+    w = weight.detach().float()
+    tall = w.shape[0] > w.shape[1]
+    gram = w.T @ w if tall else w @ w.T              # fast on gpu
+    vals, vecs = torch.linalg.eigh(gram.cpu().double())  # ascending, float64 on cpu
+    vecs = vecs[:, -rank:].flip(-1).float().to(w.device)
+    S = vals[-rank:].flip(-1).clamp(min=0).sqrt().float().to(w.device)
+    if tall:
+        U, Vh = (w @ vecs) / S, vecs.T
+    else:
+        U, Vh = vecs, (vecs.T @ w) / S[:, None]
+    return U.contiguous(), S.contiguous(), Vh.contiguous()
 
 
 class TinyLoRALinear(nn.Module):
