@@ -26,8 +26,8 @@ Three outcomes are possible, and the setup is built to tell them apart:
 
 | if we see | it means |
 |---|---|
-| format rises, lenient skill flat, format-only reward matches the full reward | RL taught presentation |
-| lenient skill rises, more on unseen layouts than the format-only control | RL taught extraction |
+| format rises, lenient skill flat | RL taught presentation |
+| lenient skill rises, including on unseen layouts | RL taught extraction |
 | tiny adapters fix format, only larger ones move skill | the two need different capacity |
 
 ## 2. Task and data
