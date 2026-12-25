@@ -94,8 +94,9 @@ no KL penalty. As in the TinyLoRA GSM8K setup, each batch gets one gradient step
 and the run is scored as it is, so a bad learning rate loses the sweep instead of crashing it.
 
 **Learning rate.** For each method and adapter, learning rates are tried on 800 training documents
-and scored on val: three for LoRA, five for TinyLoRA (1e-4 to 1e-1; the first sweep used three and the best
-one sat at the top of the grid, so the grid was extended upward). The best one is then run with seeds 0, 1 and 2 on the full data. Test splits are
+and scored on val: five per adapter (TinyLoRA 1e-4 to 1e-1, LoRA 1e-6 to 1e-3). The first sweep used three,
+and for every adapter the best one sat at the top of the grid, so the grid was extended upward until a
+larger rate did worse. The best one is then run with seeds 0, 1 and 2 on the full data. Test splits are
 never used for picking.
 
 **Evaluation.** Greedy decoding, 128 new tokens, all 3,500 val and test documents.

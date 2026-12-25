@@ -22,8 +22,8 @@ ADAPTERS = ["tiny-u13-tied", "tiny-u13", "lora-r1", "lora-r64"]
 LRS = {  # tiny adapters move along the top singular directions and need much bigger steps
     "tiny-u13-tied": [1e-4, 1e-3, 1e-2, 3e-2, 1e-1],   # 3e-2, 1e-1 added: 1e-2 won at the edge
     "tiny-u13": [1e-4, 1e-3, 1e-2, 3e-2, 1e-1],
-    "lora-r1": [1e-6, 1e-5, 1e-4],
-    "lora-r64": [1e-6, 1e-5, 1e-4],
+    "lora-r1": [1e-6, 1e-5, 1e-4, 3e-4, 1e-3],   # 3e-4, 1e-3 added: 1e-4 won at the edge
+    "lora-r64": [1e-6, 1e-5, 1e-4, 3e-4, 1e-3],
 }
 SEEDS = [0, 1, 2]
 CONTROL_ADAPTERS = ["tiny-u13-tied", "lora-r64"]
