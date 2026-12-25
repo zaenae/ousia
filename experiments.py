@@ -2,7 +2,7 @@
 
 phase 1  baseline + short learning-rate sweep (800 docs, scored on val)
 phase 2  best lr per (method, adapter), 3 seeds, full epoch, scored on all splits
-phase 3  format-reward control at the best grpo lr, 3 seeds
+phase 3  format-reward control (dropped for 3b, see CONTROL_ADAPTERS)
 
 finished runs (folders with result.json) are skipped and stopped runs resume from their last save,
 so a new session picks up where the last one stopped.
@@ -26,7 +26,9 @@ LRS = {  # tiny adapters move along the top singular directions and need much bi
     "lora-r64": [1e-6, 1e-5, 1e-4, 3e-4, 1e-3],
 }
 SEEDS = [0, 1, 2]
-CONTROL_ADAPTERS = ["tiny-u13-tied", "lora-r64"]
+# dropped: the untrained 3b model is already ~99% clean json, so a format-only reward is ~1 for every
+# sample and the group advantage is zero, the runs could not learn anything
+CONTROL_ADAPTERS = []
 SWEEP = ["--train-docs", "800", "--eval-splits", "val", "--out", "results/sweep"]
 MAIN = ["--out", "results/main"]
 

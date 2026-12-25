@@ -12,7 +12,7 @@ We build a structured extraction task where the two are scored separately: **for
 strictly valid JSON in the required schema) and **skill** (are the extracted values right, read leniently
 from whatever the model wrote). We train Qwen2.5-3B-Instruct with GRPO and with supervised fine-tuning
 across update sizes from 13 parameters to ~120M, with 3 seeds each, and score 3,000 held-out documents,
-half of them in layouts never seen in training. A control run rewards format alone.
+half of them in layouts never seen in training.
 
 **Status: experiments not run yet.** The code, data and plan are final; this section will report only
 the measured numbers.
@@ -92,6 +92,10 @@ no KL penalty. As in the TinyLoRA GSM8K setup, each batch gets one gradient step
 
 **Divergence.** If a learning rate pushes the fp16 model to inf/nan during sampling, training stops there
 and the run is scored as it is, so a bad learning rate loses the sweep instead of crashing it.
+
+**Format-only control (dropped).** The plan included GRPO runs rewarded for clean JSON alone. The untrained
+3B model is already clean ~99% of the time, so that reward is 1 for nearly every sample, the group advantage
+is zero and the runs cannot learn. They were removed before any were run.
 
 **Learning rate.** For each method and adapter, learning rates are tried on 800 training documents
 and scored on val: five per adapter (TinyLoRA 1e-4 to 1e-1, LoRA 1e-6 to 1e-3). The first sweep used three,
